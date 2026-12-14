@@ -1,8 +1,12 @@
 """数据模型"""
 
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 from typing import Optional
+
+from core.media_io import staged_output
+from core.subtitle_format import render_ass, timestamp
 
 
 @dataclass
@@ -17,13 +21,13 @@ class SubtitleSegment:
     def to_srt_block(self) -> str:
         return (
             f"{self.index}\n"
-            f"{_seconds_to_srt_time(self.start_time)} --> {_seconds_to_srt_time(self.end_time)}\n"
+            f"{timestamp(self.start_time, 'srt')} --> {timestamp(self.end_time, 'srt')}\n"
             f"{self.text}\n"
         )
 
     def to_vtt_block(self) -> str:
         return (
-            f"{_seconds_to_vtt_time(self.start_time)} --> {_seconds_to_vtt_time(self.end_time)}\n"
+            f"{timestamp(self.start_time, 'vtt')} --> {timestamp(self.end_time, 'vtt')}\n"
             f"{self.text}\n"
         )
 
@@ -42,13 +46,31 @@ class SubtitleResult:
     def full_text(self) -> str:
         return "\n".join(seg.text for seg in self.segments)
 
+    def fit_to_media(self, duration: float) -> None:
+        """保留与媒体时间轴有正长度交集的字幕；未知片长时不设上界。"""
+        known_duration = isfinite(duration) and duration > 0
+        fitted: list[SubtitleSegment] = []
+        for seg in self.segments:
+            if not isfinite(seg.start_time) or not isfinite(seg.end_time):
+                continue
+            start = max(0.0, seg.start_time)
+            end = min(duration, seg.end_time) if known_duration else seg.end_time
+            if end <= start:
+                continue
+            seg.index = len(fitted) + 1
+            seg.start_time, seg.end_time = start, end
+            fitted.append(seg)
+        self.segments = fitted
+        if known_duration:
+            self.duration = duration
+
     def to_srt(self) -> str:
         return "\n".join(seg.to_srt_block() for seg in self.segments)
 
     def to_vtt(self) -> str:
         return "WEBVTT\n\n" + "\n".join(seg.to_vtt_block() for seg in self.segments)
 
-    def to_simplified_chinese(self):
+    def to_simplified_chinese(self) -> None:
         """将所有字幕文本转换为简体中文"""
         import opencc
         converter = opencc.OpenCC("t2s")
@@ -56,12 +78,16 @@ class SubtitleResult:
             seg.text = converter.convert(seg.text)
 
     def translate(self, target_lang: str, source_lang: str = "",
-                  api_key: str = "", base_url: str = "") -> str:
+                  api_key: str = "", base_url: str = "", model: str = "") -> str:
         """翻译所有字幕到目标语言，返回目标语言名称"""
         from core.translator import Translator, LANG_NAMES
-        t = Translator(api_key=api_key, base_url=base_url)
+        if not self.segments:
+            return LANG_NAMES.get(target_lang, target_lang)
+        t = Translator(api_key=api_key, base_url=base_url, model=model)
         texts = [seg.text for seg in self.segments]
         translated = t.translate(texts, target_lang, source_lang)
+        if len(translated) != len(self.segments):
+            raise RuntimeError("译文条数与字幕不符，未修改原字幕")
         for seg, trans in zip(self.segments, translated):
             seg.translated_text = trans
         return LANG_NAMES.get(target_lang, target_lang)
@@ -73,10 +99,16 @@ class SubtitleResult:
         elif fmt == "vtt":
             content = self.to_vtt()
         elif fmt == "ass":
-            content = _generate_ass(self.segments)
+            content = render_ass(
+                self.segments,
+                "Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
+                "-1,0,0,0,100,100,0,0,3,0,0,2,20,20,30,1",
+                384, 288,
+            )
         else:
             raise ValueError(f"不支持的字幕格式: {fmt}")
-        output_path.write_text(content, encoding="utf-8")
+        with staged_output(output_path, allow_empty=True) as staged:
+            staged.write_text(content, encoding="utf-8")
         return output_path
 
 
@@ -91,52 +123,3 @@ class ProcessingTask:
     compute_type: str = "int8"              # 仅 local 模式
     keep_subtitles: bool = False            # 是否保留字幕文件
     output_dir: Optional[Path] = None
-
-
-# ── 辅助函数 ──────────────────────────────────────────────────────────────
-
-
-def _seconds_to_srt_time(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int((seconds - int(seconds)) * 1000)
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
-
-
-def _seconds_to_vtt_time(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int((seconds - int(seconds)) * 1000)
-    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
-
-
-def _generate_ass(segments: list[SubtitleSegment]) -> str:
-    lines = [
-        "[Script Info]",
-        "Title: Generated Subtitle",
-        "ScriptType: v4.00+",
-        "WrapStyle: 0",
-        "",
-        "[V4+ Styles]",
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,0,0,2,20,20,30,1",
-        "",
-        "[Events]",
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-    ]
-    for seg in segments:
-        start = _seconds_to_ass_time(seg.start_time)
-        end = _seconds_to_ass_time(seg.end_time)
-        text = seg.text.replace("{", "\\{").replace("}", "\\}")
-        lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
-    return "\n".join(lines)
-
-
-def _seconds_to_ass_time(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    cs = int((seconds - int(seconds)) * 100)
-    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"

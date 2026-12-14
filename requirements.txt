@@ -1,8 +1,7 @@
-openai>=1.0.0
+openai>=1.52,<3
 openai-whisper>=20240930
-ffmpeg-python>=0.2.0
-tqdm>=4.66.0
 opencc-python-reimplemented>=0.1.7
-fastapi>=0.110.0
+fastapi>=0.115.7,<1
+starlette>=0.49.1,<2
 uvicorn[standard]>=0.29.0
-python-multipart>=0.0.9
+python-multipart>=0.0.22

@@ -1,146 +1,88 @@
-# 视频字幕生成系统
+# AutoSubGen 视频字幕生成器
 
-自动识别视频语音，输出带字幕的视频文件。支持 **本地 Whisper 模型**（离线免费）和 **云端 API**（OpenAI 兼容）两种模式。
+把本地视频中的语音识别为字幕，直接烧录到画面底部。Web 界面适合逐个上传、调样式和预览；命令行适合批处理和导出 SRT/VTT。默认使用本地 Whisper，中文识别结果会转为简体；这不是将其他语言翻译成中文。
 
-字幕显示在画面**正下方**，简体中文，黑色描边清晰可读。
+## 安装与启动
 
-## 快速开始
+1. 准备 Python **3.11 或更高版本**，推荐使用虚拟环境。在项目根目录运行：
+   ```sh
+   python -m pip install -r requirements.txt
+   ```
+2. 安装 [FFmpeg](https://ffmpeg.org/download.html)，将 `ffmpeg`、`ffprobe` 加入 PATH。运行 `ffmpeg -version`、`ffprobe -version` 确认命令可用；`ffmpeg -filters` 中应有 **ass** 滤镜（libass）。烧录中文需要系统中有覆盖相应字形的字体。
+3. 启动 Web 服务：
+   ```sh
+   python -m web.app
+   ```
+   打开 [本机页面](http://127.0.0.1:8000)，选择视频、模型与识别语言即可开始。页面使用原生 JavaScript，无需 Node 或前端构建。可调整字幕样式，或在配置独立翻译服务后选择目标语言，烧录「译文在上、原文在下」的双语字幕。浏览器不支持播放某些容器或编码时，可下载后本地播放。
 
-```bash
-# 1. 安装依赖
-pip install -r requirements.txt
+**首次使用本地模型需要下载权重**，仓库不含权重。要提前准备默认的 `small` 模型，可在之后运行服务的同一用户、同一环境中执行：
 
-# 2. 安装 FFmpeg
-# Windows: https://ffmpeg.org/download.html 下载后加入 PATH
-# macOS:   brew install ffmpeg
-# Linux:   sudo apt install ffmpeg
-
-# 3. 选择使用方式
+```sh
+python -c "import whisper; whisper.load_model('small', device='cpu')"
 ```
 
-### 方式一：Web 界面（推荐）
+使用的是 `openai-whisper` 的原版检查点，而非 Hugging Face Transformers 权重。默认缓存为用户目录下的 `.cache/whisper`；设置 `XDG_CACHE_HOME` 时改为其下的 `whisper` 子目录。依赖已安装、对应模型缓存完整且未启用云服务时，本地识别可离线运行。预热其他模型时将命令中的模型名替换为实际使用的名称。
 
-```bash
-python -m web.app
+## 命令行
+
+```sh
+python main.py "lecture.01.mp4" --language zh --keep-subs
+python main.py "./videos" --model small
+python main.py "video.mp4" --device cuda
+python main.py "video.mp4" --mode api
+python main.py --help
 ```
 
-浏览器打开 `http://localhost:8000`，拖入视频即可。
+- 默认 `--mode local --model small --device cpu`，语言自动检测。`--device cuda` 需要可用的 NVIDIA CUDA 环境及支持 CUDA 的 PyTorch。Web 识别始终使用本地模型，云端 ASR 是 CLI 的选项。
+- 支持 MP4、AVI、MKV、MOV、WMV、FLV、WebM。目录只处理当前层的文件，不递归。提取首条音轨识别，字幕烧进首条非封面视频流；不会保留全部备选轨道。已知片长时，字幕裁到有效时间范围；未知片长不设结束上界。没有有效字幕则任务失败。
+- 全部成功返回 **0**；输入错误或任一文件处理失败返回非零。批次不会因单个视频失败而放弃后续文件，结束时给出成功/失败计数。
 
-### 方式二：命令行
+### 成品在哪里？
 
-```bash
-python main.py video.mp4
+默认输出根目录是项目下的 `output/`，可用 `AUTOSUBGEN_OUTPUT_DIR` 更换。以 `lecture.01.mp4` 为例：
+
+| 入口 | 输出 |
+|---|---|
+| CLI | `videos/lecture.01_subtitled.mp4`；加 `--keep-subs` 后另有 `subtitles/lecture.01.srt` 和 `subtitles/lecture.01.vtt` |
+| Web | `videos/<任务 ID>_subtitled.<原扩展名>`；在页面下载烧录后的视频 |
+
+同一 CLI 批次若同时有 `clip.mp4` 与 `clip.mkv`，独立字幕分别写入 `subtitles/clip.mp4/`、`subtitles/clip.mkv/`，不会互相覆盖。**不同次 CLI 运行**不建立历史版本；成功后会替换同一输出路径的旧成品。要保留多个版本，请更换输出目录。
+
+## 选择云服务（可选）
+
+运行前设置环境变量即可，**本地识别不需要密钥或配置文件**。也可将 `config.example.py` 复制为本机专用的 `config.py`，按模板填写。环境变量优先；不要将密钥提交到仓库。
+
+| 功能 | 配置 | 送往服务的内容 |
+|---|---|---|
+| CLI 云端识别（`--mode api` 或 `ASR_MODE=api`） | `OPENAI_API_KEY`；`OPENAI_BASE_URL` 默认 `https://api.openai.com/v1`。服务须支持 `whisper-1` 的音频转写及带分段时间戳的 `verbose_json` 响应。 | 提取后的音频 |
+| Web 字幕翻译 | `TRANSLATE_API_KEY`；`TRANSLATE_BASE_URL` 默认 `https://api.deepseek.com/v1`，`TRANSLATE_MODEL` 默认 `deepseek-chat`。使用兼容的聊天接口，与识别配置独立。 | 待翻译的字幕文本 |
+
+仅对信任的服务启用相应功能，第三方可能收费。CLI 云端识别以 **24,000,000 字节**为单次安全上传上限：WAV 超过时尝试转为 MP3，仍超限则停止，不会自动分片上传；请先分段或改用本地识别。
+
+## Web 限制与任务生命周期
+
+这是**本机、单进程**工具，默认仅监听 `127.0.0.1:8000`。没有账号认证、用户隔离或持久任务队列；拒绝跨站上传不等于鉴权，请勿直接对公网开放，也不要以多 worker 方式共享任务。
+
+- `POST /api/upload` 接收一个 multipart 视频文件。默认单文件上限 **512 MiB**（`AUTOSUBGEN_MAX_UPLOAD_BYTES`，单位字节）；请求体只额外预留 64 KiB 表单开销，超限返回 **413**。
+- 上传及处理共用 **2** 个并发名额（`AUTOSUBGEN_MAX_ACTIVE_TASKS`）；满员返回 **429**，不排无界队列。后台步骤可交错，本地模型推理在同一进程内串行；页面百分比表示阶段，不是剩余时间估算。
+- `GET /api/tasks/{task_id}` 查询状态；`GET /api/download/{filename}` 仅允许下载当前进程登记为已完成的成品。默认只保留最近 **256** 条完成或失败记录（`AUTOSUBGEN_MAX_TASK_HISTORY`）。记录淘汰或进程重启后对应链接失效；磁盘成品不会因此删除，需自行归档或清理。
+
+## 开发验证
+
+除上述运行环境外，安装 Node.js（用于 JavaScript 语法检查）及开发依赖。从项目根目录执行：
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m playwright install chromium
+python scripts/check.py
 ```
 
-首次运行会自动下载 Whisper 模型（默认 small ~460MB），后续离线可用。
+若使用已安装的 Google Chrome，可跳过 Chromium 下载，先设置 `AUTOSUBGEN_BROWSER_CHANNEL=chrome`（PowerShell：`$env:AUTOSUBGEN_BROWSER_CHANNEL = "chrome"`）。门禁覆盖源码编译、静态检查、自动化测试及真实媒体处理，不需提供云服务密钥。优化依据、分阶段验收与外部依赖边界见[优化与验收记录](OPTIMIZATION_PLAN.md)。
 
-## 项目结构
+如要进一步验证真实模型和浏览器下载链路，可使用一段有清晰语音的 H.264/AAC MP4（英语示例）：
 
-```
-AutoSubGen/
-├── core/                  # 核心模块
-│   ├── video_processor.py    # 视频解析
-│   ├── audio_extractor.py    # 音频提取
-│   ├── speech_recognizer.py  # 本地 Whisper 语音识别
-│   ├── api_recognizer.py     # API 语音识别
-│   ├── translator.py         # AI 字幕翻译
-│   ├── subtitle_generator.py # 字幕生成
-│   ├── subtitle_burner.py    # 字幕烧录
-│   └── subtitle_style.py     # 字幕样式
-├── web/                   # Web 界面
-│   ├── app.py
-│   ├── templates/
-│   └── static/
-├── utils/                 # 工具函数
-├── main.py                # 命令行入口
-├── config.py              # 配置文件（已 gitignore）
-├── config.example.py      # 配置模板
-├── requirements.txt       # Python 依赖
-└── .gitignore
+```sh
+python scripts/smoke_web.py "speech.mp4" --model tiny.en
 ```
 
-## 下载模型自动下载
-
-本项目的 Whisper 模型**不会打包在仓库中**，用户首次运行时会自动下载到 `~/.cache/whisper/`：
-
-| 模型 | 大小 | 下载时机 |
-|------|------|----------|
-| tiny | ~150MB | 指定 `--model tiny` 时 |
-| base | ~290MB | 指定 `--model base` 时 |
-| **small（默认）** | **~460MB** | **首次运行自动下载** |
-| medium | ~1.5GB | 指定 `--model medium` 时 |
-| large-v3 | ~6GB | 指定 `--model large-v3` 时 |
-
-> 所有依赖（torch ~483MB、whisper 等）通过 `pip install -r requirements.txt` 安装，无需手动下载。
-
-## 运行模式
-
-### 本地模式（默认，免费离线）
-
-基于 OpenAI Whisper 本地运行，无需联网，无需 API Key。
-
-```bash
-python main.py video.mp4
-python main.py video.mp4 --model medium      # 更高精度
-python main.py video.mp4 --model large-v3 --device cuda  # GPU 最高精度
-```
-
-### API 模式（需 API Key）
-
-调用 OpenAI 兼容的语音识别 API（默认使用 DeepSeek）：
-
-```bash
-set ASR_MODE=api
-set OPENAI_API_KEY=sk-xxx
-python main.py video.mp4
-```
-
-## Web 界面功能
-
-- 拖拽 / 点击上传视频
-- 选择模型大小和语言
-- 实时进度显示
-- 内嵌视频播放器预览结果
-- 一键下载带字幕的视频
-
-## 命令行参数
-
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `input` | 必填 | 视频文件或目录路径 |
-| `--model` | small | tiny/base/small/medium/large-v3 |
-| `--language` | 自动检测 | zh(中)/en(英)/ja(日) 等 |
-| `--device` | cpu | cpu 或 cuda（需 NVIDIA 显卡） |
-| `--keep-subs` | 不保留 | 同时输出 SRT/VTT 字幕文件 |
-
-### 命令行示例
-
-```bash
-python main.py video.mp4                     # 默认
-python main.py video.mp4 --language zh       # 指定中文
-python main.py video.mp4 --keep-subs         # 保留字幕文件
-python main.py ./videos/                     # 批量处理目录
-```
-
-## 输出文件
-
-```
-output/
-├── videos/
-│   └── xxx_subtitled.mp4    ← 带字幕的视频
-└── subtitles/               （使用 --keep-subs 时生成）
-    └── xxx.srt
-```
-
-## 常见问题
-
-**下载模型慢？**
-- 设置 Hugging Face 镜像：`set HF_ENDPOINT=https://hf-mirror.com`
-- 或用代理：`set HTTP_PROXY=http://127.0.0.1:7890`
-- 或改用 `--model tiny`（仅 150MB）
-
-**提示 "ffmpeg 未找到"？**
-下载 FFmpeg 并加入系统 PATH。
-
-**支持哪些格式？**
-mp4、avi、mkv、mov、wmv、flv、webm.
+该命令启动临时的本机服务，用真实浏览器上传、等待预览、下载并比对 SHA-256；退出后清理本次产物。首次使用指定模型可能下载权重。常规门禁不下载模型，也不调用付费 API。

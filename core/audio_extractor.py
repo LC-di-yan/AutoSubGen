@@ -1,9 +1,10 @@
 """音频提取 - 从视频中提取音频"""
 
-import subprocess
+import math
 from pathlib import Path
 
-from config import Config
+from core.media_io import AUDIO_MAP, FFMPEG, VIDEO_INPUT, run_media, staged_output
+from settings import Config
 
 
 class AudioExtractor:
@@ -24,40 +25,30 @@ class AudioExtractor:
         Raises:
             RuntimeError: FFmpeg 执行失败
         """
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", str(video_path),
-            "-vn",                        # 不处理视频
-            "-acodec", "pcm_s16le",       # PCM 16-bit 编码
-            "-ar", str(Config.SAMPLE_RATE),  # 采样率 16kHz
-            "-ac", "1",                   # 单声道
-            str(output_path),
-        ]
-
-        try:
-            subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-        except subprocess.CalledProcessError as e:
-            error_msg = e.stderr.strip() or str(e)
-            raise RuntimeError(f"音频提取失败: {error_msg}")
-
-        if not output_path.exists():
-            raise RuntimeError("音频提取失败: 输出文件未生成")
-
+        if video_path.resolve() == output_path.resolve():
+            raise ValueError("音频输出路径不能与输入相同")
+        with staged_output(output_path) as staged:
+            run_media([
+                *FFMPEG, *VIDEO_INPUT, "-i", str(video_path.resolve()), "-map", AUDIO_MAP,
+                "-acodec", "pcm_s16le", "-ar", str(Config.SAMPLE_RATE),
+                "-ac", "1", "-f", "wav", str(staged),
+            ], "音频提取")
         return output_path
 
     @staticmethod
     def get_audio_duration(audio_path: Path) -> float:
         """获取音频文件时长（秒）"""
         cmd = [
-            "ffprobe", "-v", "quiet",
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file",
             "-show_entries", "format=duration",
             "-of", "default=noprint_wrappers=1:nokey=1",
-            str(audio_path),
+            str(audio_path.resolve()),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        return float(result.stdout.strip())
+        raw = run_media(cmd, "获取音频时长", read_stdout=True)
+        try:
+            duration = float(raw.strip())
+        except ValueError as exc:
+            raise RuntimeError("无法确定音频时长") from exc
+        if not math.isfinite(duration) or duration < 0:
+            raise RuntimeError("音频时长无效")
+        return duration

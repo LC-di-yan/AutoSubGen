@@ -3,12 +3,23 @@
 import os
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from tempfile import TemporaryDirectory
+from typing import Optional, TypedDict
 
-from openai import OpenAI
+from openai import APIError, OpenAI
 
 from core.models import SubtitleResult, SubtitleSegment
+
+# Leave room for the multipart envelope under the service's 25 MB limit.
+_MAX_AUDIO_BYTES = 24_000_000
+
+
+class _TranscriptionHints(TypedDict, total=False):
+    language: str
+    prompt: str
 
 
 class ApiRecognizer:
@@ -52,47 +63,40 @@ class ApiRecognizer:
         """
         start = time.perf_counter()
 
-        if not audio_path.exists():
+        if not audio_path.is_file():
             raise FileNotFoundError(f"音频文件不存在: {audio_path}")
 
-        # 确保文件不超过 API 限制 (25MB)
-        upload_path = self._ensure_file_size(audio_path)
-
-        print(f"  🌐 发送到 API 进行识别...")
-        try:
-            with open(upload_path, "rb") as f:
-                kwargs = {
-                    "model": "whisper-1",
-                    "file": f,
-                    "response_format": "verbose_json",
-                }
-                if language:
-                    kwargs["language"] = language
-                if prompt:
-                    kwargs["prompt"] = prompt
-
-                response = self.client.audio.transcriptions.create(**kwargs)
-        finally:
-            # 清理压缩后的临时文件
-            if upload_path != audio_path and upload_path.exists():
-                upload_path.unlink()
+        with self._ensure_file_size(audio_path) as upload_path, upload_path.open("rb") as f:
+            hints: _TranscriptionHints = {}
+            if language:
+                hints["language"] = language
+            if prompt:
+                hints["prompt"] = prompt
+            print("  🌐 发送到 API 进行识别...")
+            try:
+                response = self.client.audio.transcriptions.create(
+                    model="whisper-1", file=f, response_format="verbose_json", **hints
+                )
+            except APIError as exc:
+                # 兼容服务返回的原始错误正文可能包含请求凭据。
+                raise RuntimeError(f"语音识别 API 调用失败（{type(exc).__name__}）") from exc
 
         elapsed = time.perf_counter() - start
 
         # 解析结果
-        segments = []
-        for seg in response.segments:
+        segments: list[SubtitleSegment] = []
+        for seg in response.segments or []:
             text = seg.text.strip()
             if text:
                 segments.append(SubtitleSegment(
-                    index=seg.id + 1,
+                    index=len(segments) + 1,
                     start_time=seg.start,
                     end_time=seg.end,
                     text=text,
                 ))
 
         detected_lang = language or response.language or ""
-        audio_duration = segments[-1].end_time if segments else 0
+        audio_duration = response.duration
         speed_ratio = audio_duration / elapsed if elapsed > 0 else 0
 
         print(f"  ✅ 识别完成 | 语言: {detected_lang} | "
@@ -109,25 +113,30 @@ class ApiRecognizer:
             processing_time=elapsed,
         )
 
-    def _ensure_file_size(self, audio_path: Path) -> Path:
-        """确保文件不超过 API 限制 (25MB)，过大则压缩"""
-        size_mb = audio_path.stat().st_size / (1024 * 1024)
-        if size_mb <= 24:
-            return audio_path
+    @contextmanager
+    def _ensure_file_size(self, audio_path: Path) -> Iterator[Path]:
+        """超限时创建本次调用专用的 MP3；所有退出路径均回收它。"""
+        if audio_path.stat().st_size <= _MAX_AUDIO_BYTES:
+            yield audio_path
+            return
 
-        print(f"  ⚡ 音频文件 {size_mb:.0f}MB 超过 API 限制 (25MB)，正在压缩...")
-        compressed = audio_path.with_suffix(".mp3")
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", str(audio_path),
-            "-acodec", "libmp3lame",
-            "-ar", "16000",
-            "-ac", "1",
-            "-b:a", "64k",
-            str(compressed),
-        ]
-        subprocess.run(cmd, capture_output=True, check=True)
-
-        compressed_mb = compressed.stat().st_size / (1024 * 1024)
-        print(f"  ✅ 压缩完成: {size_mb:.0f}MB → {compressed_mb:.0f}MB")
-        return compressed
+        print("  ⚡ 音频文件超过安全上传上限，正在压缩...")
+        with TemporaryDirectory(prefix="autosubgen-asr-") as tmp:
+            compressed = Path(tmp) / "audio.mp3"
+            cmd = [
+                "ffmpeg", "-nostdin", "-v", "error", "-i", str(audio_path),
+                "-acodec", "libmp3lame", "-ar", "16000", "-ac", "1", "-b:a", "64k",
+                str(compressed),
+            ]
+            try:
+                subprocess.run(cmd, capture_output=True, check=True)
+            except FileNotFoundError as exc:
+                raise RuntimeError("无法压缩音频：未找到 ffmpeg") from exc
+            except subprocess.CalledProcessError as exc:
+                detail = (exc.stderr or b"").decode(errors="replace").strip()[-1000:]
+                raise RuntimeError(f"音频压缩失败：{detail}") from exc
+            if not compressed.is_file() or compressed.stat().st_size == 0:
+                raise RuntimeError("音频压缩未生成有效文件")
+            if compressed.stat().st_size > _MAX_AUDIO_BYTES:
+                raise ValueError("音频压缩后仍超过安全上传上限，请分段处理或使用本地识别")
+            yield compressed

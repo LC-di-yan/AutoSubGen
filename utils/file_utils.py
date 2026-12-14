@@ -1,10 +1,8 @@
 """文件处理工具"""
 
-import os
 from pathlib import Path
-from typing import Optional
 
-from config import Config
+from settings import Config
 
 
 def find_video_files(path: str) -> list[Path]:
@@ -17,7 +15,7 @@ def find_video_files(path: str) -> list[Path]:
 
     videos = []
     for f in sorted(p.iterdir()):
-        if f.suffix.lower() in Config.SUPPORTED_VIDEO_FORMATS:
+        if f.suffix.lower() in Config.SUPPORTED_VIDEO_FORMATS and f.is_file():
             videos.append(f)
     return videos
 
@@ -39,7 +37,7 @@ def get_output_video_path(video_path: Path) -> Path:
 
 def get_file_size(path: Path) -> str:
     """获取文件大小（人类可读）"""
-    size = path.stat().st_size
+    size = float(path.stat().st_size)
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1024:
             return f"{size:.1f} {unit}"

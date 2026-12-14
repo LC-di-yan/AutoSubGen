@@ -1,8 +1,8 @@
 """字幕样式定义"""
 
 import dataclasses
+import re
 from dataclasses import dataclass, asdict
-from typing import Optional
 
 
 # ── 预设字体列表 ──────────────────────────────────────────────────────────────
@@ -52,10 +52,28 @@ class SubtitleStyle:
         return asdict(self)
 
     @staticmethod
-    def from_dict(d: dict) -> "SubtitleStyle":
+    def from_dict(d: object) -> "SubtitleStyle":
+        if not isinstance(d, dict):
+            raise ValueError("样式必须为 JSON 对象")
         valid_keys = {f.name for f in dataclasses.fields(SubtitleStyle)}
-        filtered = {k: v for k, v in d.items() if k in valid_keys}
-        return SubtitleStyle(**filtered)
+        if not d.keys() <= valid_keys:
+            raise ValueError("含有未知的样式字段")
+        style = SubtitleStyle(**d)
+        font = style.font_name
+        if (not isinstance(font, str) or not 1 <= len(font) <= 80
+                or not font.strip() or not font.isprintable() or "," in font):
+            raise ValueError("字体名称无效")
+        for color in (style.primary_color, style.outline_color):
+            if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                raise ValueError("颜色应为 #RRGGBB")
+        ratio = style.font_size_ratio
+        if type(ratio) not in (int, float) or not 0.005 <= ratio <= 0.2:
+            raise ValueError("字号比例必须在 0.005 至 0.2 之间")
+        if type(style.outline_width) is not int or not 0 <= style.outline_width <= 10:
+            raise ValueError("描边宽度必须为 0 至 10 的整数")
+        if type(style.bold) is not bool:
+            raise ValueError("加粗选项必须为布尔值")
+        return style
 
 
 # ── 颜色工具 ──────────────────────────────────────────────────────────────────
