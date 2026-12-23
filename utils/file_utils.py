@@ -20,16 +20,6 @@ def find_video_files(path: str) -> list[Path]:
     return videos
 
 
-def get_output_path(video_path: Path, fmt: str = "srt") -> Path:
-    """生成字幕输出路径"""
-    return Config.SUBTITLE_DIR / f"{video_path.stem}.{fmt}"
-
-
-def get_audio_tmp_path(video_path: Path) -> Path:
-    """生成临时音频文件路径"""
-    return Config.AUDIO_DIR / f"{video_path.stem}.wav"
-
-
 def get_output_video_path(video_path: Path) -> Path:
     """生成烧录字幕后的视频路径"""
     return Config.OUTPUT_VIDEO_DIR / f"{video_path.stem}_subtitled{video_path.suffix}"
