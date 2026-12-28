@@ -32,9 +32,13 @@ def test_get_file_size_scales_by_unit(tmp_path: Path) -> None:
     assert get_file_size(target) == "1.0 MB"
 
 
-def test_output_video_path_keeps_stem_and_suffix() -> None:
-    path = get_output_video_path(Path("lecture.01.mp4"))
-    assert path.name == "lecture.01_subtitled.mp4"
+@pytest.mark.parametrize(("source", "expected"), [
+    ("lecture.01.mp4", "lecture.01_subtitled.mp4"),
+    ("视频片段.MKV", "视频片段_subtitled.MKV"),
+    ("Lecture.01.MP4", "Lecture.01_subtitled.MP4"),
+])
+def test_output_video_path_keeps_stem_and_suffix(source: str, expected: str) -> None:
+    assert get_output_video_path(Path(source)).name == expected
 
 
 def test_find_video_files_skips_directories_and_unsupported(tmp_path: Path) -> None:
