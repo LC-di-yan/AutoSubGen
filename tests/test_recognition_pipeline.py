@@ -208,6 +208,19 @@ def test_fit_to_media_clips_whisper_padding_and_renumbers() -> None:
     assert "00:00:08,200" in result.to_srt()
 
 
+@pytest.mark.parametrize(("start", "end"), [
+    (None, 1.0), (1.0, None), ("nan", 1.0), (1.0, "nan"),
+    (True, 1.0), (1.0, False),
+])
+def test_fit_to_media_drops_non_numeric_time_segments(start: object, end: object) -> None:
+    result = SubtitleResult(Path("fixture"), [
+        SubtitleSegment(3, start, end, "invalid"),
+        SubtitleSegment(4, 0.2, 0.8, "valid"),
+    ], duration=5)
+    result.fit_to_media(5.0)
+    assert result.segments == [SubtitleSegment(1, 0.2, 0.8, "valid")]
+
+
 @pytest.mark.parametrize("unknown", [0.0, -1.0, float("nan"), float("inf"), -float("inf")])
 def test_fit_to_media_unknown_duration_has_no_upper_limit(unknown: float) -> None:
     result = SubtitleResult(Path("fixture"), [

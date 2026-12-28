@@ -9,6 +9,11 @@ from core.media_io import staged_output
 from core.subtitle_format import render_ass, timestamp
 
 
+def _valid_time(value: object) -> bool:
+    """字幕时间戳必须是有限数值；None、布尔或非数值按无效时间丢弃。"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
 @dataclass
 class SubtitleSegment:
     """单条字幕片段"""
@@ -51,7 +56,7 @@ class SubtitleResult:
         known_duration = isfinite(duration) and duration > 0
         fitted: list[SubtitleSegment] = []
         for seg in self.segments:
-            if not isfinite(seg.start_time) or not isfinite(seg.end_time):
+            if not _valid_time(seg.start_time) or not _valid_time(seg.end_time):
                 continue
             start = max(0.0, seg.start_time)
             end = min(duration, seg.end_time) if known_duration else seg.end_time
